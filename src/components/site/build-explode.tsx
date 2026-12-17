@@ -33,7 +33,7 @@ const PARTS: Record<string, { name: string; spec: string; pos: Corner }> = {
   fans: { name: "Intake fans", spec: "3 × 120 mm, bottom", pos: "ur" },
   ram: { name: "Memory", spec: "2 DIMMs, RGB", pos: "ur" },
   pump: { name: "AIO pump", spec: "LCD cap, RGB ring", pos: "dl" },
-  cpu: { name: "Processor", spec: "under the cold plate", pos: "dr" },
+  cpu: { name: "Processor", spec: "under the cold plate", pos: "dl" },
   ssd: { name: "NVMe SSD", spec: "M.2 2280 boot drive", pos: "dr" },
   board: { name: "Motherboard", spec: "ATX", pos: "dr" },
   psu: { name: "Power supply", spec: "rear chamber", pos: "ur" },

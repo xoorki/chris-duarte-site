@@ -34,6 +34,7 @@ ap.add_argument("--layout", choices=["wide", "tall"], default="wide")
 ap.add_argument("--gpu", choices=["OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"], default=None,
                 help="render on this GPU backend instead of the CPU")
 args = ap.parse_args(argv)
+args.out = os.path.abspath(args.out)  # Blender resolves relative render paths against the drive root
 os.makedirs(args.out, exist_ok=True)
 
 # --------------------------------------------------------------------- scene
