@@ -31,6 +31,8 @@ ap.add_argument("--height", type=int, default=900)
 ap.add_argument("--samples", type=int, default=48)
 ap.add_argument("--only", type=str, default="", help="comma-separated frame numbers to render")
 ap.add_argument("--layout", choices=["wide", "tall"], default="wide")
+ap.add_argument("--gpu", choices=["OPTIX", "CUDA", "HIP", "METAL", "ONEAPI"], default=None,
+                help="render on this GPU backend instead of the CPU")
 args = ap.parse_args(argv)
 os.makedirs(args.out, exist_ok=True)
 
@@ -39,6 +41,18 @@ bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 scene.render.engine = "CYCLES"
 scene.cycles.device = "CPU"
+if args.gpu:
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    prefs.compute_device_type = args.gpu
+    prefs.get_devices()
+    gpus = [d for d in prefs.devices if d.type == args.gpu]
+    for d in prefs.devices:
+        d.use = d.type == args.gpu
+    if gpus:
+        scene.cycles.device = "GPU"
+        print("rendering on", ", ".join(d.name for d in gpus))
+    else:
+        print(f"no {args.gpu} device found, falling back to CPU")
 scene.cycles.samples = args.samples
 scene.cycles.use_adaptive_sampling = True
 scene.cycles.adaptive_threshold = 0.02
