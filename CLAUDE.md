@@ -16,10 +16,20 @@ homelab. The centerpiece is a scroll-driven, exploded-view 3D gaming PC.
 - shadcn/ui, installed by hand (the CLI's registry host is blocked in the
   build sandbox). Components are copied from the official repo into
   `src/components/ui/` and retuned to the tokens below.
-- 3D: three + @react-three/fiber + @react-three/drei. Scroll: GSAP +
-  ScrollTrigger, smoothed with Lenis. UI motion: Framer Motion. Icons: lucide-react.
-- The PC model is built in headless Blender (`blender/build_pc.py`, runs
-  under the `bpy` Python package) and exported to a .glb for R3F.
+- Scroll: GSAP + ScrollTrigger, smoothed with Lenis. UI motion: Framer
+  Motion. Icons: lucide-react.
+- 3D: the PC is modelled, lit and rendered in headless Blender Cycles
+  (`blender/build_pc.py`, runs under the `bpy` Python package). It renders
+  72 transparent frames of the explode plus `labels.json` (each part's 2D
+  anchor per frame). `blender/encode_frames.py` flattens them onto the page
+  colour as WebP (`lg` 1600px, `sm` 960px) into `public/build/`. The
+  `#build` section scrubs those frames on a canvas and positions the HUD
+  callouts from `labels.json`. No WebGL at runtime.
+- Re-render after any model or camera change:
+  `python build_pc.py --out renders/full --frames 72 --width 1600 --height 900 --samples 32`
+  (about 45 min on 4 cores), then
+  `python encode_frames.py renders/full ../public/build` from `blender/`.
+  `--only 999` writes just `labels.json`, in seconds.
 
 ## Colour tokens
 
@@ -64,7 +74,7 @@ that float over content (navbar, HUD callouts), not on static cards.
 - One orchestrated moment per view: the hero line reveal on load, the explode
   on scroll. No fade-up-on-every-section, no hover lift on every card.
 - `MotionProvider` sets Framer's `reducedMotion="user"`. Anything driven by
-  GSAP/Lenis/R3F must check `prefers-reduced-motion` itself.
+  GSAP or Lenis must check `prefers-reduced-motion` itself.
 - Interactive states: visible focus ring (primary), `active:scale-[0.97]`
   on buttons.
 
@@ -75,11 +85,10 @@ src/
   app/              layout.tsx (fonts, metadata), page.tsx, globals.css (tokens)
   components/
     ui/             shadcn/ui primitives (button, ...)
-    site/           page sections: navbar, hero, motion-provider, ...
-    three/          R3F scene, model loader, explode logic (phase 2)
+    site/           page sections: navbar, hero, build-explode, ...
   lib/              utils.ts (cn), site.ts (nav links, shared content)
-public/             CNAME, favicon, robots.txt, sitemap.xml, models/*.glb
-blender/            build_pc.py: models the PC; output goes to public/models
+public/             CNAME, favicon, robots.txt, sitemap.xml, build/ (frames)
+blender/            build_pc.py renders the PC, encode_frames.py ships it
 legacy/             the previous static site, kept for porting its pages
                     (homelab dashboard, privacy/terms/refund/cookies)
 scripts/            push-status.sh: homelab pushes status.json to the
@@ -89,7 +98,7 @@ scripts/            push-status.sh: homelab pushes status.json to the
 ## Roadmap
 
 1. Setup, design system, navbar, hero. **(done)**
-2. `#build`: sticky 400vh scroll track, Blender-modelled PC in R3F that
-   explodes on scroll with HUD callouts at 0/30/65/100%.
+2. `#build`: sticky 400vh scroll track, Cycles-rendered PC that explodes
+   on scroll with HUD callouts. **(done)**
 3. Bento specs grid with spotlight borders, about/projects/contact, footer,
    port legacy pages, GitHub Pages deploy workflow, mobile QA.

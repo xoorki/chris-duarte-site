@@ -26,7 +26,7 @@ argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
 ap = argparse.ArgumentParser()
 ap.add_argument("--out", default="renders")
 ap.add_argument("--frames", type=int, default=72)
-ap.add_argument("--width", type=int, default=1440)
+ap.add_argument("--width", type=int, default=1600)
 ap.add_argument("--height", type=int, default=900)
 ap.add_argument("--samples", type=int, default=48)
 ap.add_argument("--only", type=str, default="", help="comma-separated frame numbers to render")
@@ -50,6 +50,7 @@ scene.cycles.glossy_bounces = 4
 scene.cycles.caustics_reflective = False
 scene.cycles.caustics_refractive = False
 scene.render.film_transparent = True
+scene.cycles.film_transparent_glass = True
 scene.render.resolution_x = args.width
 scene.render.resolution_y = args.height
 scene.render.resolution_percentage = 100
@@ -57,14 +58,15 @@ scene.render.image_settings.file_format = "PNG"
 scene.render.image_settings.color_mode = "RGBA"
 scene.view_settings.view_transform = "AgX"
 scene.view_settings.look = "AgX - Medium High Contrast"
+scene.view_settings.exposure = -0.35
 
 # Soft grey world so metal and glass have something to reflect
 world = bpy.data.worlds.new("Studio")
 scene.world = world
 world.use_nodes = True
 bg = world.node_tree.nodes["Background"]
-bg.inputs["Color"].default_value = (0.62, 0.64, 0.67, 1)
-bg.inputs["Strength"].default_value = 0.55
+bg.inputs["Color"].default_value = (0.5, 0.52, 0.56, 1)
+bg.inputs["Strength"].default_value = 0.12
 
 
 # ----------------------------------------------------------------- materials
@@ -113,27 +115,29 @@ def material(name, color, metallic=0.0, rough=0.5, **kw):
 
 RGB = srgb("#2b50ff")
 M = {
-    "case": material("Case", srgb("#141518"), 0.85, 0.38, bump=("noise", 900, 0.15)),
-    "case_in": material("CaseInner", srgb("#0e0f11"), 0.6, 0.55, bump=("noise", 700, 0.2)),
-    "mesh": material("Mesh", srgb("#0b0c0d"), 0.7, 0.6, bump=("noise", 300, 0.8)),
+    "case": material("Case", srgb("#e8e9eb"), 0.0, 0.38, coat=0.25, bump=("noise", 900, 0.12)),
+    "case_in": material("CaseInner", srgb("#d9dadd"), 0.0, 0.5, bump=("noise", 700, 0.15)),
+    "mesh": material("Mesh", srgb("#cfd1d4"), 0.0, 0.55, bump=("noise", 300, 0.8)),
+    "black": material("Black", srgb("#141518"), 0.6, 0.4, bump=("noise", 900, 0.12)),
     "glass": material("Glass", (0.9, 0.93, 0.96), 0.0, 0.015, transmission=1.0),
     "pcb": material("PCB", srgb("#16181b"), 0.1, 0.45, coat=0.5, bump=("noise", 1500, 0.05)),
     "gunmetal": material("Gunmetal", srgb("#3a3e44"), 1.0, 0.32, aniso=0.5),
     "alu": material("Aluminium", srgb("#c9ced3"), 1.0, 0.22, aniso=0.7),
     "alu_dark": material("AluminiumDark", srgb("#5c6168"), 1.0, 0.3, aniso=0.6),
-    "plastic": material("Plastic", srgb("#1a1b1e"), 0.0, 0.42),
-    "plastic_gloss": material("PlasticGloss", srgb("#101113"), 0.0, 0.12, coat=1.0),
-    "blade": material("Blade", srgb("#e9ecef"), 0.0, 0.35, transmission=0.35),
+    "plastic": material("Plastic", srgb("#ecedef"), 0.0, 0.42),
+    "plastic_gloss": material("PlasticGloss", srgb("#f4f5f6"), 0.0, 0.15, coat=1.0),
+    "plastic_dark": material("PlasticDark", srgb("#1a1b1e"), 0.0, 0.35, coat=0.6),
+    "blade": material("Blade", srgb("#f2f3f5"), 0.0, 0.3, transmission=0.55),
     "slot": material("Slot", srgb("#25272b"), 0.0, 0.5),
     "copper": material("Copper", srgb("#b87341"), 1.0, 0.25),
-    "fins": material("Fins", srgb("#1c1d20"), 0.9, 0.4, bump=("lines", 260, 1.0)),
+    "fins": material("Fins", srgb("#b9bec4"), 1.0, 0.35, bump=("lines", 260, 1.0)),
     "rgb": material("RGB", (0, 0, 0), 0.0, 0.3, emission=RGB, strength=14),
     "rgb_soft": material("RGBSoft", (0.9, 0.92, 1.0), 0.0, 0.4, transmission=0.6,
                          emission=RGB, strength=5),
     "lcd": material("LCD", srgb("#05060a"), 0.0, 0.05, emission=srgb("#1b2a80"), strength=2.5),
-    "label": material("Label", srgb("#d8dbdf"), 0.2, 0.4),
+    "label": material("Label", srgb("#2a2c30"), 0.2, 0.4),
     "gold": material("Gold", srgb("#d8b25a"), 1.0, 0.25),
-    "tube": material("Tube", srgb("#121314"), 0.0, 0.55, bump=("lines", 120, 0.3)),
+    "tube": material("Tube", srgb("#eeeff1"), 0.0, 0.5, bump=("lines", 120, 0.3)),
 }
 
 
@@ -190,37 +194,100 @@ def group(name):
     return e
 
 
+def frame_mesh(size, depth, r_hole, mat, n=96):
+    """Square fan frame with a round throat, built directly: an outer square
+    and an inner circle with the same number of points, joined by quads on
+    the top and bottom faces, plus the outer and throat walls."""
+    import bmesh
+    bm = bmesh.new()
+    h = size / 2
+    rings = {}
+    for zi, z in enumerate((depth / 2, -depth / 2)):
+        outer, inner = [], []
+        for i in range(n):
+            a = i / n * math.tau
+            c, s_ = math.cos(a), math.sin(a)
+            k = h / max(abs(c), abs(s_))  # project the angle onto the square
+            outer.append(bm.verts.new((c * k, s_ * k, z)))
+            inner.append(bm.verts.new((c * r_hole, s_ * r_hole, z)))
+        rings[zi] = (outer, inner)
+    (ot, it), (ob, ib) = rings[0], rings[1]
+    for i in range(n):
+        j = (i + 1) % n
+        bm.faces.new((ot[i], ot[j], it[j], it[i]))   # top face
+        bm.faces.new((ob[i], ib[i], ib[j], ob[j]))   # bottom face
+        bm.faces.new((ot[i], ob[i], ob[j], ot[j]))   # outer wall
+        bm.faces.new((it[i], it[j], ib[j], ib[i]))   # throat wall
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    me = bpy.data.meshes.new("FanFrame")
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new("FanFrame", me)
+    bpy.context.collection.objects.link(o)
+    finish(o, mat, bevel=0.0015, segments=2)
+    return o
+
+
+def blades_mesh(r_in, r_out, count, mat, pitch=0.5, thick=0.0012):
+    """Fan blades as one mesh: each blade a swept, pitched quad strip from the
+    hub out to the frame, with a little thickness. Axis is local Z."""
+    import bmesh
+    bm = bmesh.new()
+    steps = 6
+    for i in range(count):
+        a0 = i / count * math.tau
+        span = math.tau / count * 0.62
+        top, bot = [], []
+        for k in range(steps + 1):
+            f = k / steps
+            r = r_in + (r_out - r_in) * f
+            sweep = 0.35 * f  # blades sweep back toward the tip
+            for side, row in ((0, top), (1, bot)):
+                pass
+        # leading and trailing edges, pitched in z
+        verts = []
+        for k in range(steps + 1):
+            f = k / steps
+            r = r_in + (r_out - r_in) * f
+            sweep = 0.35 * f
+            lead = a0 + sweep
+            trail = a0 + sweep + span
+            for ang, z in ((lead, pitch * 0.012), (trail, -pitch * 0.012)):
+                for dz in (thick / 2, -thick / 2):
+                    verts.append(bm.verts.new((math.cos(ang) * r, math.sin(ang) * r, z + dz)))
+        # verts per step: [lead_top, lead_bot, trail_top, trail_bot]
+        for k in range(steps):
+            q = [verts[k * 4 + j] for j in range(4)]
+            n = [verts[(k + 1) * 4 + j] for j in range(4)]
+            bm.faces.new((q[0], q[2], n[2], n[0]))  # top
+            bm.faces.new((q[1], n[1], n[3], q[3]))  # bottom
+            bm.faces.new((q[0], n[0], n[1], q[1]))  # leading edge
+            bm.faces.new((q[2], q[3], n[3], n[2]))  # trailing edge
+    me = bpy.data.meshes.new("Blades")
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new("Blades", me)
+    bpy.context.collection.objects.link(o)
+    o.data.materials.append(mat)
+    for poly in me.polygons:
+        poly.use_smooth = True
+    return o
+
+
 def fan(size=0.12, depth=0.025, loc=(0, 0, 0), rot=(0, 0, 0), parent=None, rgb=True):
     """A 120/140 mm fan, axis along local Z: frame with a round throat, nine
     translucent blades, hub, and an RGB ring inside the frame."""
     g = group("Fan")
     g.parent = parent
-    frame = box((size, size, depth), (0, 0, 0), M["plastic"], bevel=0.004, parent=g)
-    hole = bpy.data.objects.new("FanHole", bpy.data.meshes.new("FanHole"))
-    bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=size * 0.47, depth=depth * 3)
-    hole = bpy.context.active_object
-    hole.hide_render = True
-    hole.hide_viewport = True
-    b = frame.modifiers.new("Throat", "BOOLEAN")
-    b.object = hole
-    b.operation = "DIFFERENCE"
-    frame.modifiers.move(frame.modifiers.find("Throat"), 0)
-    hole.parent = g
+    frame = frame_mesh(size, depth, size * 0.47, M["plastic"])
+    frame.parent = g
     if rgb:
         torus(size * 0.465, size * 0.012, (0, 0, depth * 0.22), M["rgb_soft"], parent=g)
         torus(size * 0.465, size * 0.012, (0, 0, -depth * 0.22), M["rgb_soft"], parent=g)
     cyl(size * 0.17, depth * 0.85, (0, 0, 0), M["plastic"], parent=g, bevel=0.002)
     cyl(size * 0.12, 0.001, (0, 0, depth * 0.43), M["plastic_gloss"], parent=g)
-    for i in range(9):
-        a = i / 9 * math.tau
-        r = size * 0.32
-        blade = box((size * 0.27, size * 0.11, 0.0015),
-                    (math.cos(a) * r, math.sin(a) * r, 0), M["blade"], bevel=0.0006,
-                    rot=(0, 0, a), parent=g)
-        blade.rotation_euler = (0, 0, 0)
-        blade.rotation_mode = "XYZ"
-        blade.matrix_basis = (Matrix.Translation((math.cos(a) * r, math.sin(a) * r, 0))
-                              @ Matrix.Rotation(a, 4, "Z") @ Matrix.Rotation(0.55, 4, "X"))
+    g_blades = blades_mesh(size * 0.18, size * 0.455, 9, M["blade"])
+    g_blades.parent = g
     g.location = loc
     g.rotation_euler = rot
     return g
@@ -243,7 +310,7 @@ def part(name, label=None):
     return g
 
 
-shell = part("shell")
+shell = part("shell", "Dual-chamber case")
 t = 0.004
 box((D, W, t), (0, 0, t / 2), M["case"], parent=shell)                         # floor
 box((D, W, 0.006), (0, 0, H - 0.003), M["mesh"], bevel=0.002, parent=shell)  # top mesh
@@ -315,7 +382,7 @@ for i in (1, 3):
 # -------------------------------------------------------------------- cooler
 pump = part("pump", "AIO pump")
 P = Vector((SOCK.x, BY - 0.014, SOCK.z))
-cyl(0.036, 0.034, (P.x, P.y - 0.017, P.z), M["plastic_gloss"], rot=(math.pi / 2, 0, 0), bevel=0.004, parent=pump)
+cyl(0.036, 0.034, (P.x, P.y - 0.017, P.z), M["plastic_dark"], rot=(math.pi / 2, 0, 0), bevel=0.004, parent=pump)
 cyl(0.03, 0.002, (P.x, P.y - 0.0345, P.z), M["lcd"], rot=(math.pi / 2, 0, 0), bevel=0, parent=pump)
 torus(0.033, 0.0015, (P.x, P.y - 0.034, P.z), M["rgb"], rot=(math.pi / 2, 0, 0), parent=pump)
 box((0.075, 0.006, 0.075), (P.x, P.y + 0.002, P.z), M["alu_dark"], bevel=0.002, parent=pump)
@@ -368,7 +435,7 @@ for i in range(3):
 
 psu = part("psu", "Power supply")
 PS = Vector((X0 + 0.11, (TRAY_Y + Y1) / 2 + 0.002, 0.06))
-box((0.16, 0.084, 0.086), PS, M["case"], bevel=0.003, parent=psu)
+box((0.16, 0.084, 0.086), PS, M["black"], bevel=0.003, parent=psu)
 box((0.12, 0.0006, 0.06), (PS.x, PS.y - 0.0423, PS.z), M["label"], bevel=0, parent=psu)
 cyl(0.055, 0.002, (PS.x, PS.y, PS.z - 0.0435), M["mesh"], bevel=0, parent=psu)
 for i in range(6):
@@ -394,10 +461,12 @@ def area(name, loc, size, power, color=(1, 1, 1), target=(0, 0, 0.23)):
     return o
 
 
-area("Key", (1.2, -1.6, 1.7), (1.4, 1.0), 420)
-area("Fill", (-1.6, -1.0, 0.8), (1.6, 1.0), 130, (0.92, 0.95, 1.0))
-area("Rim", (-0.6, 1.4, 1.4), (1.0, 0.6), 260)
-area("Top", (0, 0, 2.2), (1.2, 1.2), 160)
+area("Key", (1.1, -1.7, 1.5), (1.2, 0.9), 380)
+area("Fill", (-1.8, -1.2, 0.6), (1.4, 1.0), 90, (0.9, 0.94, 1.0))
+area("RimL", (-1.4, 1.2, 1.0), (0.4, 1.6), 520, (0.85, 0.9, 1.0))
+area("RimR", (1.6, 1.0, 0.9), (0.4, 1.6), 420)
+area("Top", (0, -0.3, 2.0), (1.0, 1.0), 140)
+area("Glow", (0.0, -1.0, -0.6), (1.4, 0.4), 60, (0.35, 0.45, 1.0))
 
 # -------------------------------------------------------------------- camera
 cam_data = bpy.data.cameras.new("Cam")
@@ -409,15 +478,17 @@ scene.camera = cam
 
 # Assembled view and exploded view: azimuth (radians, 0 = looking straight
 # at the side glass), elevation, distance, look-at point, horizontal shift.
+# The camera swings toward the front so the layers, which leave through the
+# side glass, fan out sideways across the frame like a burger's stack.
 VIEWS = {
     "wide": {
-        "az": (0.62, 0.66), "el": (0.2, 0.26), "dist": (1.75, 3.5),
-        "look": (Vector((0.0, 0.0, 0.235)), Vector((0.02, -0.12, 0.2))),
-        "shift": (-0.19, 0.0),
+        "az": (0.55, 1.05), "el": (0.16, 0.2), "dist": (2.0, 2.55),
+        "look": (Vector((0.0, 0.0, 0.235)), Vector((0.0, -0.37, 0.23))),
+        "shift": (-0.15, -0.125),
     },
     "tall": {
-        "az": (0.62, 0.62), "el": (0.2, 0.3), "dist": (2.3, 4.3),
-        "look": (Vector((0.0, 0.0, 0.33)), Vector((0.0, -0.12, 0.22))),
+        "az": (0.55, 1.0), "el": (0.16, 0.2), "dist": (2.6, 5.4),
+        "look": (Vector((0.0, 0.0, 0.235)), Vector((0.0, -0.36, 0.22))),
         "shift": (0.0, 0.0),
     },
 }
@@ -444,37 +515,26 @@ def smooth(t):
     return t * t * (3 - 2 * t)
 
 
-# Where each part ends up, in metres on the final camera's own axes:
-# (right, up, toward camera). [a, b] is the slice of the scroll it moves in.
-LAYOUT = {
-    "wide": {
-        "glass": ((1.15, 0.08, -0.15), (0.04, 0.24)),
-        "fans":  ((-0.35, -0.5, 0.15), (0.16, 0.4)),
-        "rad":   ((-0.18, 0.58, 0.15), (0.18, 0.42)),
-        "shell": ((-0.72, 0.02, -0.2), (0.22, 0.46)),
-        "gpu":   ((0.12, -0.3, 0.35), (0.3, 0.56)),
-        "psu":   ((0.72, -0.38, 0.12), (0.34, 0.6)),
-        "board": ((-0.06, 0.12, 0.1), (0.3, 0.6)),
-        "pump":  ((0.55, 0.42, 0.3), (0.42, 0.66)),
-        "ram":   ((0.22, 0.42, 0.35), (0.48, 0.72)),
-        "ssd":   ((0.42, 0.04, 0.4), (0.52, 0.74)),
-        "cpu":   ((0.58, 0.2, 0.4), (0.56, 0.8)),
-    },
-    "tall": {
-        "glass": ((0.95, 0.9, -0.3), (0.04, 0.24)),
-        "fans":  ((-0.22, -1.0, 0.15), (0.16, 0.4)),
-        "rad":   ((-0.05, 0.95, 0.15), (0.18, 0.42)),
-        "shell": ((0.18, 0.5, -0.3), (0.22, 0.46)),
-        "gpu":   ((-0.1, -0.62, 0.35), (0.3, 0.56)),
-        "psu":   ((0.25, -0.98, 0.12), (0.34, 0.6)),
-        "board": ((-0.12, -0.12, 0.1), (0.3, 0.6)),
-        "pump":  ((0.25, 0.1, 0.3), (0.42, 0.66)),
-        "ram":   ((-0.3, 0.3, 0.35), (0.48, 0.72)),
-        "ssd":   ((0.3, -0.3, 0.4), (0.52, 0.74)),
-        "cpu":   ((0.32, 0.22, 0.4), (0.56, 0.8)),
-    },
-}[args.layout]
-SPIN = {"glass": (0, 0, -0.9), "gpu": (math.pi / 2 * 0.9, 0, 0), "shell": (0, 0, 0.25)}
+# One-axis explode: every part leaves through the side glass (-y), stacked
+# GAP metres apart by layer, outermost first. dz nudges the radiator up and
+# the floor fans down so they clear the layers they share. [a, b] is the
+# slice of scroll progress over which the part travels.
+GAP = 0.19
+LAYERS = {
+    "glass": (1.6, 1.1, (0.04, 0.24)),
+    "gpu":   (3.9, 0.0, (0.16, 0.36)),
+    "rad":   (2.9, 0.13, (0.24, 0.44)),
+    "fans":  (2.9, -0.11, (0.26, 0.46)),
+    "ram":   (2.9, 0.0, (0.32, 0.52)),
+    "pump":  (3.2, 0.0, (0.34, 0.54)),
+    "cpu":   (2.1, 0.0, (0.42, 0.62)),
+    "ssd":   (2.1, 0.0, (0.44, 0.64)),
+    "board": (1.2, 0.0, (0.5, 0.7)),
+    "psu":   (0.0, -0.22, (0.56, 0.76)),
+    "shell": (0.0, 0.0, (0.0, 0.0)),
+}
+# The GPU turns as it leaves so its fans face the camera
+SPIN = {"gpu": (-math.pi / 2 * 0.85, 0, 0)}
 
 
 def bbox_world(g):
@@ -492,23 +552,21 @@ bpy.context.view_layer.update()
 for name, p in parts.items():
     lo, hi = bbox_world(p["g"])
     p["center"] = (lo + hi) / 2
-    # Label dot: top of the part, at its centre
+    # Label dot: top of the part, at its centre. The board's dot sits in its
+    # lower middle, clear of the parts stacked in front of it.
     p["anchor"] = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, hi.z))
+    if name == "board":
+        p["anchor"] = Vector((p["center"].x + 0.03, lo.y, lo.z + (hi.z - lo.z) * 0.22))
 
-pose_camera(V["az"][1], V["el"][1], V["dist"][1], V["look"][1], V["shift"][1])
-R = cam.matrix_world.col[0].xyz.normalized()
-U = cam.matrix_world.col[1].xyz.normalized()
-F = cam.matrix_world.col[2].xyz.normalized()
 for name, p in parts.items():
-    (r, u, f), _ = LAYOUT[name]
-    target = V["look"][1] + R * r + U * u + F * f
-    p["offset"] = target - p["center"]
+    layer, dz, _ = LAYERS[name]
+    p["offset"] = Vector((0.0, -layer * GAP, dz))
 
 
 def apply(progress):
     for name, p in parts.items():
-        _, (a, b) = LAYOUT[name]
-        t = smooth((progress - a) / (b - a))
+        a, b = LAYERS[name][2]
+        t = smooth((progress - a) / (b - a)) if b > a else 0.0
         p["t"] = t
         g = p["g"]
         g.location = p["offset"] * t
@@ -518,7 +576,7 @@ def apply(progress):
         rot = (Matrix.Rotation(sz * t, 4, "Z") @ Matrix.Rotation(sy * t, 4, "Y")
                @ Matrix.Rotation(sx * t, 4, "X"))
         g.matrix_world = Matrix.Translation(c + p["offset"] * t) @ rot @ Matrix.Translation(-c)
-    e = smooth((progress - 0.04) / 0.72)
+    e = smooth((progress - 0.02) / 0.74)
     pose_camera(lerp(V["az"][0], V["az"][1], e), lerp(V["el"][0], V["el"][1], e),
                 lerp(V["dist"][0], V["dist"][1], e), V["look"][0].lerp(V["look"][1], e),
                 lerp(V["shift"][0], V["shift"][1], smooth((progress - 0.02) / 0.3)))

@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { JetBrains_Mono, Plus_Jakarta_Sans } from "next/font/google";
 
 import { MotionProvider } from "@/components/site/motion-provider";
+import { SmoothScroll } from "@/components/site/smooth-scroll";
 import "./globals.css";
 
 // next/font downloads these at build time and serves them from this site,
@@ -53,6 +54,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         >
           Skip to content
         </a>
+        <SmoothScroll />
         <MotionProvider>{children}</MotionProvider>
       </body>
     </html>
